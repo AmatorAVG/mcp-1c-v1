@@ -75,6 +75,20 @@ def get_collection_from_header() -> str | None:
     return None
 
 
+def with_collection_header(request: Request, collection_name: str | None) -> Request:
+    """Возвращает Request с гарантированным x-collection-name в headers."""
+    if not collection_name or request.headers.get("x-collection-name"):
+        return request
+
+    from starlette.requests import Request as NewRequest
+
+    scope = dict(request.scope)
+    headers = list(scope.get("headers", []))
+    headers.append((b"x-collection-name", collection_name.encode("utf-8")))
+    scope["headers"] = headers
+    return NewRequest(scope)
+
+
 mcp = FastMCP(name=SERVER_NAME)
 
 # Monkey-patch для добавления middleware в Starlette приложение FastMCP
@@ -641,8 +655,12 @@ class MCPAutoTransportAdapter:
                 tool = tools_dict[tool_name]
 
                 # Сохраняем request для доступа к заголовкам внутри tool
-                _current_request_ctx.set(self.request)
-                _current_request = self.request
+                effective_request = with_collection_header(
+                    self.request,
+                    self.session.collection_name,
+                )
+                _current_request_ctx.set(effective_request)
+                _current_request = effective_request
 
                 # Вызываем функцию инструмента
                 if hasattr(tool, 'fn') and callable(tool.fn):
@@ -774,9 +792,11 @@ class MCPSSEStream:
             arguments = params.get("arguments", {})
 
             # Используем сохранённое collection_name из сессии
-            original_collection = get_collection_from_header()
-            if self.session.collection_name:
-                _current_request_ctx.set(self.request)
+            effective_request = with_collection_header(
+                self.request,
+                self.session.collection_name,
+            )
+            _current_request_ctx.set(effective_request)
 
             try:
                 tools_dict = mcp._tool_manager._tools
@@ -800,8 +820,7 @@ class MCPSSEStream:
                     "error": {"code": -32601, "message": f"Tool not found: {name}"}
                 }
             finally:
-                if original_collection is None:
-                    _current_request_ctx.set(None)
+                _current_request_ctx.set(None)
 
         # === resources/list ===
         elif method == "resources/list":
